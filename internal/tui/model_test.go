@@ -168,6 +168,28 @@ func TestViewShowsReaderChrome(t *testing.T) {
 	}
 }
 
+func TestPageDownScrollsReading(t *testing.T) {
+	feed := syntheticFeed()
+	day := feed.Days["2026-12-02"]
+	for i := 0; i < 40; i++ {
+		day.Sections[0].Lines = append(day.Sections[0].Lines, usccb.Line{
+			Text: "Synthetic line for scrolling.",
+			Par:  1,
+			Runs: []usccb.Run{{Text: "Synthetic line for scrolling."}},
+		})
+	}
+	m := New(feed, syntheticEpisodes(), "2026-12-02")
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 60, Height: 12})
+	m = updated.(Model)
+	if m.vp.YOffset != 0 {
+		t.Fatalf("initial offset = %d", m.vp.YOffset)
+	}
+	m = press(m, tea.KeyMsg{Type: tea.KeyPgDown})
+	if m.vp.YOffset == 0 {
+		t.Error("PgDn did not scroll the viewport")
+	}
+}
+
 func TestCopyWithoutClipboardIsHarmless(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	m := testModel(t)

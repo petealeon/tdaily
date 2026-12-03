@@ -190,6 +190,16 @@ func TestPageDownScrollsReading(t *testing.T) {
 	}
 }
 
+func TestSpaceWithoutMPVReportsUnavailable(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	m := testModel(t)
+	m = press(m, runeKey("G"))
+	m = press(m, runeKey(" "))
+	if !strings.Contains(m.status, "mpv is not installed") {
+		t.Errorf("status = %q", m.status)
+	}
+}
+
 func TestCopyWithoutClipboardIsHarmless(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	m := testModel(t)

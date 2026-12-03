@@ -112,7 +112,9 @@ func (c *Controller) Toggle(url string) error {
 	return nil
 }
 
-// Seek moves playback by seconds relative to the current position.
+// Seek moves playback by seconds relative to the current position. It waits
+// briefly for mpv to expose time-pos, because a seek issued in the instant
+// after loadfile would otherwise fail before playback has started.
 func (c *Controller) Seek(seconds float64) error {
 	if !c.Available() {
 		c.setErr(ErrUnavailable)
@@ -121,6 +123,10 @@ func (c *Controller) Seek(seconds float64) error {
 	if !c.Status().Loaded {
 		c.setErr(ErrNotPlaying)
 		return ErrNotPlaying
+	}
+	if err := c.waitFor("time-pos", 1500*time.Millisecond); err != nil {
+		c.setErr(err)
+		return err
 	}
 	if _, err := c.call("seek", seconds, "relative"); err != nil {
 		c.setErr(err)
@@ -152,10 +158,10 @@ func (c *Controller) Status() Status {
 	}
 	s.Playing = !paused
 
+	// A freshly loaded stream briefly reports these as unavailable. That is
+	// normal buffering, not an error worth showing in the transport line.
 	if pos, err := c.floatProperty("time-pos"); err == nil {
 		s.Position = pos
-	} else if s.Err == "" {
-		s.Err = err.Error()
 	}
 	if dur, err := c.floatProperty("duration"); err == nil {
 		s.Duration = dur
@@ -301,6 +307,22 @@ func (c *Controller) floatProperty(name string) (float64, error) {
 		return 0, fmt.Errorf("mpv property %s: %w", name, err)
 	}
 	return v, nil
+}
+
+func (c *Controller) waitFor(name string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	var last error
+	for {
+		if _, err := c.floatProperty(name); err == nil {
+			return nil
+		} else {
+			last = err
+		}
+		if time.Now().After(deadline) {
+			return last
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 func (c *Controller) setErr(err error) {

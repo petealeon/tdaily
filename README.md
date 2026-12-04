@@ -39,12 +39,24 @@ go install github.com/petealeon/tdaily/cmd/tdaily@latest
 | `t` | Today |
 | `Tab` / `Shift+Tab` | Next / previous reading |
 | `PgUp` / `PgDn` | Scroll the reading |
-| `space` | Play or pause the podcast |
+| `space` | Play, pause, or replay the podcast |
 | `←` / `→` | Seek 10 seconds |
 | `y` | Copy the current reading |
 | `r` | Refresh both feeds |
-| `?` | Help |
+| `?` | Open the scrollable key guide |
 | `q` / `Ctrl+C` | Quit |
+
+The date rail on the left shows every date in the current feed. The tab strip
+selects Reading I, the Psalm, Reading II when present, and the Gospel. Use
+`PgUp` / `PgDn` to move through a long reading; `j` / `k` are reserved for
+moving between dates.
+
+Press `?` at any time for the same guide grouped by dates, readings, podcast,
+and actions. The help itself scrolls with `j` / `k`, `PgUp` / `PgDn`, and
+`g` / `G`.
+
+When an episode finishes, the transport line says `audio: finished`. Press
+`space` to replay it, or use `←` / `→` to restart near the end.
 
 Copying uses `wl-copy`, `xclip`, or `pbcopy`, whichever is installed. No clipboard library is linked in.
 

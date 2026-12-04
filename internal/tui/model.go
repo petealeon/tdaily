@@ -2,6 +2,7 @@
 package tui
 
 import (
+	"errors"
 	"os/exec"
 	"strings"
 	"time"
@@ -42,10 +43,11 @@ type Model struct {
 	dateIdx int
 	tabIdx  int
 
-	width  int
-	height int
-	help   bool
-	status string
+	width      int
+	height     int
+	help       bool
+	helpScroll int
+	status     string
 
 	audioStatus audio.Status
 	audioKey    string
@@ -143,9 +145,28 @@ func (m Model) View() string {
 
 func (m *Model) applyKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 	if m.help {
+		page := m.helpPageSize()
 		switch msg.String() {
 		case "?", "q", "esc", "ctrl+c":
 			m.help = false
+			m.helpScroll = 0
+		case "up", "k":
+			m.helpScroll--
+			m.clampHelpScroll()
+		case "down", "j":
+			m.helpScroll++
+			m.clampHelpScroll()
+		case "pgup", "ctrl+u":
+			m.helpScroll -= page
+			m.clampHelpScroll()
+		case "pgdown", "ctrl+d", " ":
+			m.helpScroll += page
+			m.clampHelpScroll()
+		case "g", "home":
+			m.helpScroll = 0
+		case "G", "end":
+			m.helpScroll = len(m.helpLines())
+			m.clampHelpScroll()
 		}
 		return true, nil
 	}
@@ -208,7 +229,18 @@ func (m *Model) applyKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 }
 
 func (m *Model) seek(seconds float64) tea.Cmd {
-	if err := m.audio.Seek(seconds); err != nil {
+	wasEnded := m.audioStatus.Ended
+	err := m.audio.Seek(seconds)
+	switch {
+	case err == nil && wasEnded:
+		m.status = "podcast restarted near the end"
+	case err == nil:
+		m.status = ""
+	case errors.Is(err, audio.ErrEnded):
+		m.status = "podcast finished — press space to replay"
+	case errors.Is(err, audio.ErrNotPlaying):
+		m.status = "nothing is playing"
+	default:
 		m.status = shortError(err)
 	}
 	return pollAudioCmd(m.audio)
@@ -220,12 +252,25 @@ func (m *Model) toggleAudio() error {
 		m.status = "no podcast episode for " + m.selectedKey()
 		return nil
 	}
+
+	key := m.selectedKey()
+	sameEpisode := m.audioKey == key && m.audioStatus.Loaded
+	wasPlaying := sameEpisode && m.audioStatus.Playing
+	wasEnded := sameEpisode && m.audioStatus.Ended
+
 	if err := m.audio.Toggle(ep.URL); err != nil {
 		return err
 	}
-	m.audioKey = m.selectedKey()
+	m.audioKey = key
 	m.audioStatus = m.audio.Status()
-	m.status = "audio toggled"
+	switch {
+	case wasEnded:
+		m.status = "podcast restarted"
+	case wasPlaying:
+		m.status = "podcast paused"
+	default:
+		m.status = "podcast playing"
+	}
 	return nil
 }
 

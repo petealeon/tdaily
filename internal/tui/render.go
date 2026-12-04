@@ -25,11 +25,7 @@ var (
 	transportStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("245"))
 	mutedStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
 	dividerStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("238"))
-	boxStyle          = lipgloss.NewStyle().
-				Border(lipgloss.RoundedBorder()).
-				BorderForeground(lipgloss.Color("39")).
-				Padding(1, 2)
-	keyStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("39"))
+	keyStyle          = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("39"))
 )
 
 func (m Model) renderMain() string {
@@ -52,17 +48,27 @@ func (m Model) renderMain() string {
 
 func (m Model) renderHeader() string {
 	line := titleStyle.Render("tdaily")
+	right := mutedStyle.Render("? help")
+	reserve := 0
+	if m.width >= 50 {
+		reserve = lipgloss.Width(right) + 2
+	}
+
 	day := m.currentDay()
-	if day == nil {
-		return line
+	if day != nil {
+		key := "  " + mutedStyle.Render(day.Key)
+		if lipgloss.Width(line)+lipgloss.Width(key) <= m.width-reserve {
+			line += key
+		}
+		available := m.width - lipgloss.Width(line) - 2 - reserve
+		if available > 0 && day.Title != "" {
+			line += "  " + dateTitleStyle.Render(fit(day.Title, available))
+		}
 	}
-	key := "  " + mutedStyle.Render(day.Key)
-	if lipgloss.Width(line)+lipgloss.Width(key) <= m.width {
-		line += key
-	}
-	available := m.width - lipgloss.Width(line) - 2
-	if available > 0 && day.Title != "" {
-		line += "  " + dateTitleStyle.Render(fit(day.Title, available))
+
+	gap := m.width - lipgloss.Width(line) - lipgloss.Width(right)
+	if reserve > 0 && gap >= 2 {
+		return line + strings.Repeat(" ", gap) + right
 	}
 	return line
 }
@@ -138,12 +144,16 @@ func (m Model) renderTransport() string {
 		line := "audio: " + podcast.FormatDuration(episode.Duration) + "  space to play"
 		return transportStyle.Render(fit(line, m.width))
 	}
+	if m.audioStatus.Ended {
+		return transportStyle.Render(fit("audio: finished  space to replay", m.width))
+	}
 
 	state := "starting"
 	if m.audioStatus.Loaded {
-		if m.audioStatus.Playing {
+		switch {
+		case m.audioStatus.Playing:
 			state = "playing"
-		} else {
+		case m.audioStatus.Position > 0 || m.audioStatus.Duration > 0:
 			state = "paused"
 		}
 	}
@@ -161,44 +171,24 @@ func (m Model) renderTransport() string {
 func (m Model) renderStatus() string {
 	line := m.status
 	if line == "" {
-		line = "r refresh  ? help  q quit"
+		line = m.defaultHints()
 	}
 	return mutedStyle.Render(fit(line, m.width))
 }
 
-func (m Model) renderHelp() string {
-	lines := []string{
-		titleStyle.Render("tdaily — keys"),
-		"",
-		helpLine("j / ↓", "next date"),
-		helpLine("k / ↑", "previous date"),
-		helpLine("g / G", "first / last date"),
-		helpLine("t", "today"),
-		helpLine("Tab / ⇧Tab", "next / previous reading"),
-		helpLine("PgUp / PgDn", "scroll text"),
-		helpLine("space", "play / pause podcast"),
-		helpLine("← / →", "seek 10 seconds"),
-		helpLine("y", "copy current reading"),
-		helpLine("r", "refresh both feeds"),
-		helpLine("?", "close help"),
-		helpLine("q / Ctrl+C", "quit"),
-		"",
-		mutedStyle.Render("Text: USCCB Daily Readings RSS (NAB-RE)"),
-		mutedStyle.Render("Audio: USCCB Daily Mass Reading podcast"),
+func (m Model) defaultHints() string {
+	switch {
+	case m.width >= 96:
+		return "j/k date · Tab reading · PgUp/PgDn scroll · space audio · ←/→ seek · y copy · r refresh · ? help"
+	case m.width >= 85:
+		return "j/k date · Tab reading · PgUp/PgDn scroll · space audio · y copy · r refresh · ? help"
+	case m.width >= 64:
+		return "j/k date · Tab reading · PgUp/PgDn scroll · space audio · ? help"
+	case m.width >= 50:
+		return "j/k date · Tab reading · PgUp/PgDn scroll · ? help"
+	default:
+		return "j/k date · Tab reading · ? help"
 	}
-	width := m.width - 4
-	if width > 64 {
-		width = 64
-	}
-	if width < 24 {
-		width = 24
-	}
-	box := boxStyle.Width(width).Render(strings.Join(lines, "\n"))
-	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, box)
-}
-
-func helpLine(keys, description string) string {
-	return keyStyle.Render(fmt.Sprintf("%-13s", keys)) + " " + description
 }
 
 func renderTab(tab usccb.Tab, width int) string {

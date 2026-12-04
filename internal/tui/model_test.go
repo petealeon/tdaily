@@ -7,6 +7,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/petealeon/tdaily/internal/audio"
 	"github.com/petealeon/tdaily/internal/podcast"
 	"github.com/petealeon/tdaily/internal/usccb"
 )
@@ -149,8 +150,10 @@ func TestHelpOverlayOpensAndCloses(t *testing.T) {
 		t.Fatal("help did not open")
 	}
 	view := m.View()
-	if !strings.Contains(view, "tdaily — keys") || !strings.Contains(view, "refresh both feeds") {
-		t.Errorf("help view missing content:\n%s", view)
+	for _, want := range []string{"tdaily — help", "Shift+Tab", "refresh both official feeds"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("help view missing %q:\n%s", want, view)
+		}
 	}
 	m = press(m, runeKey("q"))
 	if m.help {
@@ -158,13 +161,51 @@ func TestHelpOverlayOpensAndCloses(t *testing.T) {
 	}
 }
 
+func TestHelpScrollsOnShortTerminal(t *testing.T) {
+	m := New(syntheticFeed(), syntheticEpisodes(), "2026-12-02")
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 12})
+	m = updated.(Model)
+	m = press(m, runeKey("?"))
+	m = press(m, tea.KeyMsg{Type: tea.KeyPgDown})
+	if m.helpScroll == 0 {
+		t.Fatal("PgDn did not scroll help")
+	}
+	m = press(m, runeKey("G"))
+	if m.helpScroll == 0 {
+		t.Fatal("G did not jump to the bottom of help")
+	}
+	m = press(m, runeKey("g"))
+	if m.helpScroll != 0 {
+		t.Errorf("g left helpScroll at %d", m.helpScroll)
+	}
+}
+
 func TestViewShowsReaderChrome(t *testing.T) {
 	m := testModel(t)
 	view := m.View()
-	for _, want := range []string{"tdaily", "2026-12-02", "READING", "PSALM", "GOSPEL", "r refresh"} {
+	for _, want := range []string{"tdaily", "? help", "2026-12-02", "READING", "PSALM", "GOSPEL", "Tab reading", "r refresh"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("view missing %q:\n%s", want, view)
 		}
+	}
+}
+
+func TestEndedAudioShowsFinishedState(t *testing.T) {
+	m := testModel(t)
+	m = press(m, runeKey("G"))
+	m.audioKey = m.selectedKey()
+	m.audioStatus = audio.Status{
+		Available: true,
+		Loaded:    true,
+		Ended:     true,
+		Duration:  178,
+	}
+	view := m.View()
+	if !strings.Contains(view, "audio: finished") {
+		t.Errorf("view missing finished audio state:\n%s", view)
+	}
+	if strings.Contains(view, "audio: playing 0:00") {
+		t.Errorf("ended audio still rendered as playing at 0:00:\n%s", view)
 	}
 }
 

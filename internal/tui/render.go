@@ -1,7 +1,7 @@
 package tui
 
 import (
-	"fmt"
+	"math"
 	"strings"
 	"unicode/utf8"
 
@@ -22,7 +22,10 @@ var (
 	citationStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
 	italicRunStyle    = lipgloss.NewStyle().Italic(true).Foreground(lipgloss.Color("252"))
 	normalRunStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("252"))
-	transportStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("245"))
+	playerStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color("245"))
+	playerLabelStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("39"))
+	playerFullStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("39"))
+	playerEmptyStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("238"))
 	mutedStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
 	dividerStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("238"))
 	keyStyle          = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("39"))
@@ -38,10 +41,10 @@ func (m Model) renderMain() string {
 	return lipgloss.JoinVertical(
 		lipgloss.Left,
 		m.renderHeader(),
+		m.renderTransport(),
 		m.renderTabs(),
 		renderDivider(m.width),
 		body,
-		m.renderTransport(),
 		m.renderStatus(),
 	)
 }
@@ -56,7 +59,7 @@ func (m Model) renderHeader() string {
 
 	day := m.currentDay()
 	if day != nil {
-		key := "  " + mutedStyle.Render(day.Key)
+		key := "  " + mutedStyle.Render(displayDate(day.Key))
 		if lipgloss.Width(line)+lipgloss.Width(key) <= m.width-reserve {
 			line += key
 		}
@@ -114,11 +117,7 @@ func (m Model) renderDateRail() string {
 
 	lines := make([]string, 0, height)
 	for i := start; i < end; i++ {
-		label := dates[i]
-		if len(label) >= 10 {
-			label = label[5:]
-		}
-		label = fit(label, railWidth-2)
+		label := fit(displayDate(dates[i]), railWidth-2)
 		if i == m.dateIdx {
 			lines = append(lines, selectedDateStyle.Width(railWidth).Render("› "+label))
 		} else {
@@ -133,39 +132,94 @@ func (m Model) renderDateRail() string {
 
 func (m Model) renderTransport() string {
 	if !m.audioStatus.Available {
-		return transportStyle.Render(fit("audio: mpv not installed — read-only mode", m.width))
+		return m.playerText("mpv not installed — read-only mode")
 	}
 	key := m.selectedKey()
 	episode := m.episodeForCurrent()
 	if episode == nil {
-		return transportStyle.Render(fit("audio: no episode for "+key, m.width))
+		return m.playerText("no episode for " + displayDate(key))
 	}
 	if m.audioKey != key {
-		line := "audio: " + podcast.FormatDuration(episode.Duration) + "  space to play"
-		return transportStyle.Render(fit(line, m.width))
-	}
-	if m.audioStatus.Ended {
-		return transportStyle.Render(fit("audio: finished  space to replay", m.width))
+		return m.playerText(podcast.FormatDuration(episode.Duration) + "  space to play")
 	}
 
-	state := "starting"
-	if m.audioStatus.Loaded {
-		switch {
-		case m.audioStatus.Playing:
-			state = "playing"
-		case m.audioStatus.Position > 0 || m.audioStatus.Duration > 0:
-			state = "paused"
-		}
-	}
 	duration := m.audioStatus.Duration
 	if duration <= 0 {
 		duration = float64(episode.Duration)
 	}
-	line := fmt.Sprintf("audio: %s  %s / %s", state, formatSeconds(m.audioStatus.Position), podcast.FormatDuration(int(duration+0.5)))
-	if m.audioStatus.Err != "" {
-		line += "  " + m.audioStatus.Err
+	if m.audioStatus.Ended {
+		return m.playerLine("■", "finished", formatSeconds(duration), podcast.FormatDuration(int(duration+0.5)), 1, "space replay · ←/→ seek")
 	}
-	return transportStyle.Render(fit(line, m.width))
+
+	icon := "…"
+	state := "starting"
+	if m.audioStatus.Loaded {
+		switch {
+		case m.audioStatus.Playing:
+			icon = "▶"
+			state = "playing"
+		case m.audioStatus.Position > 0 || m.audioStatus.Duration > 0:
+			icon = "⏸"
+			state = "paused"
+		}
+	}
+	percent := 0.0
+	if duration > 0 {
+		percent = m.audioStatus.Position / duration
+	}
+	hint := "space pause · ←/→ seek"
+	if state == "paused" {
+		hint = "space resume · ←/→ seek"
+	}
+	return m.playerLine(icon, state, formatSeconds(m.audioStatus.Position), podcast.FormatDuration(int(duration+0.5)), percent, hint)
+}
+
+func (m Model) playerText(text string) string {
+	line := playerLabelStyle.Render("audio") + playerStyle.Render("  ·  "+text)
+	return lipgloss.NewStyle().MaxWidth(m.width).Render(line)
+}
+
+func (m Model) playerLine(icon, state, position, duration string, percent float64, hint string) string {
+	base := playerLabelStyle.Render("audio") + playerStyle.Render("  "+icon+" "+state+"  "+position+" / "+duration)
+	if m.width < 88 {
+		hint = ""
+	}
+	barWidth := m.width - lipgloss.Width(base) - 2
+	if hint != "" {
+		barWidth -= lipgloss.Width(hint) + 2
+	}
+	if barWidth > 48 {
+		barWidth = 48
+	}
+	line := base
+	if barWidth >= 6 {
+		line += "  " + progressBar(percent, barWidth)
+	}
+	if hint != "" {
+		gap := m.width - lipgloss.Width(line) - lipgloss.Width(hint)
+		if gap >= 2 {
+			line += strings.Repeat(" ", gap) + playerStyle.Render(hint)
+		}
+	}
+	return lipgloss.NewStyle().MaxWidth(m.width).Render(line)
+}
+
+func progressBar(percent float64, width int) string {
+	if width < 1 {
+		return ""
+	}
+	if percent < 0 {
+		percent = 0
+	}
+	if percent > 1 {
+		percent = 1
+	}
+	filled := int(math.Round(percent * float64(width)))
+	if filled > width {
+		filled = width
+	}
+	return playerFullStyle.Render(strings.Repeat("━", filled)) +
+		playerEmptyStyle.Render(strings.Repeat("─", width-filled))
 }
 
 func (m Model) renderStatus() string {

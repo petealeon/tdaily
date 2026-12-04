@@ -183,9 +183,31 @@ func TestHelpScrollsOnShortTerminal(t *testing.T) {
 func TestViewShowsReaderChrome(t *testing.T) {
 	m := testModel(t)
 	view := m.View()
-	for _, want := range []string{"tdaily", "? help", "2026-12-02", "READING", "PSALM", "GOSPEL", "Tab reading", "r refresh"} {
+	for _, want := range []string{"tdaily", "? help", "02-12", "READING", "PSALM", "GOSPEL", "Tab reading", "r refresh"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("view missing %q:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "2026-12-02") {
+		t.Errorf("date should be displayed as DD-MM:\n%s", view)
+	}
+}
+
+func TestAudioPlayerShowsProgressBar(t *testing.T) {
+	m := testModel(t)
+	m = press(m, runeKey("G"))
+	m.audioKey = m.selectedKey()
+	m.audioStatus = audio.Status{
+		Available: true,
+		Loaded:    true,
+		Playing:   true,
+		Position:  30,
+		Duration:  60,
+	}
+	view := m.View()
+	for _, want := range []string{"audio  ▶ playing", "━", "─"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("player missing %q:\n%s", want, view)
 		}
 	}
 }
@@ -201,11 +223,36 @@ func TestEndedAudioShowsFinishedState(t *testing.T) {
 		Duration:  178,
 	}
 	view := m.View()
-	if !strings.Contains(view, "audio: finished") {
+	if !strings.Contains(view, "audio  ■ finished") {
 		t.Errorf("view missing finished audio state:\n%s", view)
 	}
-	if strings.Contains(view, "audio: playing 0:00") {
+	if strings.Contains(view, "audio  ▶ playing 0:00") {
 		t.Errorf("ended audio still rendered as playing at 0:00:\n%s", view)
+	}
+}
+
+func TestTodayFallsBackToNewestAvailable(t *testing.T) {
+	feed := syntheticFeed()
+	feed.Days = map[string]*usccb.Day{
+		"1999-12-01": feed.Days["2026-12-02"],
+		"1999-12-02": feed.Days["2026-12-03"],
+	}
+	feed.Order = []string{"1999-12-01", "1999-12-02"}
+	m := New(feed, syntheticEpisodes(), "")
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m = updated.(Model)
+	m = press(m, runeKey("t"))
+	if m.selectedKey() != "1999-12-02" {
+		t.Errorf("t selected %q, want newest available date", m.selectedKey())
+	}
+	if !strings.Contains(m.status, "not in the feed") {
+		t.Errorf("status = %q, want today-unavailable notice", m.status)
+	}
+}
+
+func TestDisplayDate(t *testing.T) {
+	if got := displayDate("2026-12-03"); got != "03-12" {
+		t.Errorf("displayDate = %q, want 03-12", got)
 	}
 }
 

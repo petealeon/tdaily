@@ -229,11 +229,8 @@ func (m *Model) applyKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 }
 
 func (m *Model) seek(seconds float64) tea.Cmd {
-	wasEnded := m.audioStatus.Ended
 	err := m.audio.Seek(seconds)
 	switch {
-	case err == nil && wasEnded:
-		m.status = "podcast restarted near the end"
 	case err == nil:
 		m.status = ""
 	case errors.Is(err, audio.ErrEnded):
@@ -249,28 +246,17 @@ func (m *Model) seek(seconds float64) tea.Cmd {
 func (m *Model) toggleAudio() error {
 	ep := m.episodeForCurrent()
 	if ep == nil {
-		m.status = "no podcast episode for " + m.selectedKey()
+		m.status = "no podcast episode for " + displayDate(m.selectedKey())
 		return nil
 	}
 
 	key := m.selectedKey()
-	sameEpisode := m.audioKey == key && m.audioStatus.Loaded
-	wasPlaying := sameEpisode && m.audioStatus.Playing
-	wasEnded := sameEpisode && m.audioStatus.Ended
-
 	if err := m.audio.Toggle(ep.URL); err != nil {
 		return err
 	}
 	m.audioKey = key
 	m.audioStatus = m.audio.Status()
-	switch {
-	case wasEnded:
-		m.status = "podcast restarted"
-	case wasPlaying:
-		m.status = "podcast paused"
-	default:
-		m.status = "podcast playing"
-	}
+	m.status = ""
 	return nil
 }
 
@@ -340,12 +326,18 @@ func (m *Model) moveTab(delta int) {
 }
 
 func (m *Model) goToday() {
-	index := indexForKey(m.readings, time.Now().Format("2006-01-02"))
-	if index < 0 {
-		m.status = "today is not in the feed"
+	today := time.Now().Format("2006-01-02")
+	if index := indexForKey(m.readings, today); index >= 0 {
+		m.selectDate(index)
 		return
 	}
-	m.selectDate(index)
+	if m.readings == nil || len(m.readings.Order) == 0 {
+		m.status = "no readings in the feed"
+		return
+	}
+	latest := len(m.readings.Order) - 1
+	m.selectDate(latest)
+	m.status = "today (" + displayDate(today) + ") is not in the feed; showing " + displayDate(m.readings.Order[latest])
 }
 
 func (m *Model) layout() {
@@ -495,6 +487,14 @@ func formatSeconds(seconds float64) string {
 		seconds = 0
 	}
 	return podcast.FormatDuration(int(seconds + 0.5))
+}
+
+func displayDate(key string) string {
+	parsed, err := time.Parse("2006-01-02", key)
+	if err != nil {
+		return key
+	}
+	return parsed.Format("02-01")
 }
 
 func fit(s string, width int) string {

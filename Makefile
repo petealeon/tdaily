@@ -1,4 +1,4 @@
-VERSION ?= dev
+VERSION ?= $(shell git describe --tags --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X github.com/petealeon/tdaily/internal/version.Version=$(VERSION)
 
 .PHONY: build test vet race tidy clean

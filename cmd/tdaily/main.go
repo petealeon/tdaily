@@ -35,7 +35,7 @@ func run(args []string) int {
 		return 2
 	}
 	if *versionFlag {
-		fmt.Println(version.Version)
+		fmt.Println(version.String())
 		return 0
 	}
 	if *printFlag && *jsonFlag {

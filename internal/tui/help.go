@@ -21,10 +21,11 @@ var helpGroups = []helpGroup{
 	{
 		title: "Dates",
 		entries: []helpEntry{
-			{"j / ↓", "next date in the feed"},
-			{"k / ↑", "previous date in the feed"},
+			{"j / ↓", "next date"},
+			{"k / ↑", "previous date"},
 			{"g / G", "oldest / newest date"},
 			{"t", "jump to today when it is available"},
+			{"[ / ]", "previous / next Mass when a day has more than one"},
 		},
 	},
 	{
@@ -64,9 +65,9 @@ var helpGroups = []helpGroup{
 	{
 		title: "About",
 		entries: []helpEntry{
-			{"Text", "USCCB Daily Readings RSS (NAB-RE)"},
+			{"Text", "USCCB Daily Readings RSS and daily readings pages (NAB-RE)"},
 			{"Audio", "USCCB Daily Mass Reading podcast"},
-			{"Dates", "only dates in the current feed are available"},
+			{"Dates", "recent dates plus future dates with a podcast episode"},
 		},
 	},
 }

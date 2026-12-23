@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -8,6 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/petealeon/tdaily/internal/audio"
+	"github.com/petealeon/tdaily/internal/data"
 	"github.com/petealeon/tdaily/internal/podcast"
 	"github.com/petealeon/tdaily/internal/usccb"
 )
@@ -310,5 +312,179 @@ func TestRefreshedFeedKeepsSelectedDate(t *testing.T) {
 	}
 	if m.status != "feeds refreshed" {
 		t.Errorf("status = %q", m.status)
+	}
+}
+
+func TestOfflineRefreshShowsCachedReadingsNotice(t *testing.T) {
+	m := testModel(t)
+	m = press(m, runeKey("G"))
+	selection := m.selectedKey()
+
+	offline := fmt.Errorf("%w: dial tcp: no route to host", data.ErrOffline)
+	updated, _ := m.Update(refreshedMsg{err: offline})
+	m = updated.(Model)
+
+	if m.status != offlineStatus {
+		t.Errorf("status = %q, want %q", m.status, offlineStatus)
+	}
+	if strings.Contains(m.status, "dial tcp") {
+		t.Errorf("status leaked the transport error: %q", m.status)
+	}
+	if m.selectedKey() != selection {
+		t.Errorf("selected date after offline refresh = %q, want %q", m.selectedKey(), selection)
+	}
+	if len(m.readings.Order) == 0 || len(m.episodes.ByDate) == 0 {
+		t.Error("cached feeds were discarded after an offline refresh")
+	}
+}
+
+func TestRefreshFailureStillReportsOtherErrors(t *testing.T) {
+	m := testModel(t)
+	updated, _ := m.Update(refreshedMsg{err: fmt.Errorf("readings feed: HTTP 503")})
+	m = updated.(Model)
+	if !strings.Contains(m.status, "HTTP 503") {
+		t.Errorf("status = %q, want the feed error", m.status)
+	}
+	if strings.Contains(m.status, "offline") {
+		t.Errorf("non-network error reported as offline: %q", m.status)
+	}
+}
+
+func variantFeed() *usccb.Feed {
+	day := &usccb.Day{
+		Key:   "2026-12-25",
+		Title: "The Nativity of the Lord (Christmas)",
+		Variants: []*usccb.Variant{
+			{
+				Key:      "Vigil",
+				Title:    "Vigil Mass",
+				URL:      "https://example.com/vigil",
+				Fetched:  true,
+				Sections: []usccb.Section{{Label: "Reading 1", Citation: "Isa 62", Lines: []usccb.Line{{Text: "Vigil reading.", Par: 0}}}},
+			},
+			{
+				Key:   "Day",
+				Title: "Mass during the Day",
+				URL:   "https://example.com/day",
+			},
+		},
+	}
+	return &usccb.Feed{
+		Days:      map[string]*usccb.Day{"2026-12-25": day},
+		Order:     []string{"2026-12-25"},
+		FetchedAt: time.Now(),
+	}
+}
+
+func TestVariantSelectorShowsAndSwitches(t *testing.T) {
+	t.Setenv("TDAILY_CACHE_DIR", t.TempDir())
+	feed := variantFeed()
+	// Preload the Day variant so both choices are ready.
+	feed.Days["2026-12-25"].Variants[1].Fetched = true
+	feed.Days["2026-12-25"].Variants[1].Sections = []usccb.Section{{
+		Label: "Gospel", Citation: "John 1", Lines: []usccb.Line{{Text: "Day gospel.", Par: 0}},
+	}}
+	m := New(feed, syntheticEpisodes(), "2026-12-25")
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m = updated.(Model)
+	if m.variantIndex() != 1 {
+		t.Fatalf("default variant = %d, want Day (1)", m.variantIndex())
+	}
+	if m.vp.Height != 30-chromeHeight-1 {
+		t.Errorf("viewport height = %d, want one row for the mass selector", m.vp.Height)
+	}
+	view := m.View()
+	for _, want := range []string{"mass", "Mass during the Day", "2/2", "GOSPEL"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("view missing %q:\n%s", want, view)
+		}
+	}
+	m = press(m, runeKey("["))
+	if m.variantIndex() != 0 {
+		t.Fatalf("variant after [ = %d, want 0", m.variantIndex())
+	}
+	if !strings.Contains(m.View(), "Vigil reading.") {
+		t.Errorf("view did not switch to Vigil reading:\n%s", m.View())
+	}
+	m = press(m, runeKey("]"))
+	if m.variantIndex() != 1 {
+		t.Errorf("variant after ] = %d, want 1", m.variantIndex())
+	}
+}
+
+func TestUnfetchedVariantLoads(t *testing.T) {
+	t.Setenv("TDAILY_CACHE_DIR", t.TempDir())
+	m := New(variantFeed(), syntheticEpisodes(), "2026-12-25")
+	updated, cmd := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m = updated.(Model)
+	if cmd != nil {
+		t.Errorf("unexpected cmd on window size: %v", cmd)
+	}
+	if m.variantIndex() != 1 || m.activeDayReady() {
+		t.Fatalf("Day variant should start unfetched: idx=%d ready=%v", m.variantIndex(), m.activeDayReady())
+	}
+	if m.pending == nil || m.loadingKey != "2026-12-25" {
+		t.Fatalf("New should queue a load: pending=%v loadingKey=%q", m.pending, m.loadingKey)
+	}
+	loaded := &usccb.Day{
+		Key:      "2026-12-25",
+		Sections: []usccb.Section{{Label: "Gospel", Citation: "John 1", Lines: []usccb.Line{{Text: "Day gospel.", Par: 0}}}},
+	}
+	updated, next := m.Update(dayLoadedMsg{key: "2026-12-25", variant: 1, day: loaded})
+	m = updated.(Model)
+	if next != nil {
+		t.Errorf("unexpected follow-up cmd after variant loaded: %v", next)
+	}
+	if !m.activeDayReady() {
+		t.Fatal("Day variant was not marked ready")
+	}
+	if m.loadingKey != "" {
+		t.Errorf("loadingKey = %q after load", m.loadingKey)
+	}
+	if !strings.Contains(m.View(), "Day gospel.") {
+		t.Errorf("view missing loaded variant reading:\n%s", m.View())
+	}
+}
+
+func TestFutureDateLoadsOnSelection(t *testing.T) {
+	t.Setenv("TDAILY_CACHE_DIR", t.TempDir())
+	key := "2026-12-26"
+	feed := syntheticFeed()
+	feed.Days[key] = &usccb.Day{Key: key}
+	feed.Order = append(feed.Order, key)
+
+	m := New(feed, syntheticEpisodes(), key)
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m = updated.(Model)
+	if m.selectedKey() != key {
+		t.Fatalf("selected = %q, want %q", m.selectedKey(), key)
+	}
+	if m.pending == nil || !strings.Contains(m.View(), "Loading readings") {
+		t.Errorf("placeholder date should start loading:\n%s", m.View())
+	}
+	loaded := &usccb.Day{
+		Key:      key,
+		Title:    "Future Day",
+		Sections: []usccb.Section{{Label: "Reading 1", Citation: "Test 9:9", Lines: []usccb.Line{{Text: "Future reading.", Par: 0}}}},
+	}
+	updated, _ = m.Update(dayLoadedMsg{key: key, variant: -1, day: loaded})
+	m = updated.(Model)
+	if !m.activeDayReady() {
+		t.Fatal("future day not applied")
+	}
+	if !strings.Contains(m.View(), "Future reading.") {
+		t.Errorf("view missing future reading:\n%s", m.View())
+	}
+}
+
+func TestSetErrorShowsOfflineNotice(t *testing.T) {
+	m := testModel(t)
+	m.SetError(fmt.Errorf("%w: no such host", data.ErrOffline))
+	if m.status != offlineStatus {
+		t.Errorf("status = %q, want %q", m.status, offlineStatus)
+	}
+	m.SetError(fmt.Errorf("cache readings: permission denied"))
+	if !strings.Contains(m.status, "permission denied") {
+		t.Errorf("non-network error status = %q", m.status)
 	}
 }

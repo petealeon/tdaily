@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"math"
 	"strings"
 	"unicode/utf8"
@@ -38,15 +39,27 @@ func (m Model) renderMain() string {
 		dividerStyle.Render("│"),
 		m.vp.View(),
 	)
-	return lipgloss.JoinVertical(
-		lipgloss.Left,
-		m.renderHeader(),
-		m.renderTransport(),
-		m.renderTabs(),
-		renderDivider(m.width),
-		body,
-		m.renderStatus(),
-	)
+	parts := []string{m.renderHeader(), m.renderTransport()}
+	if day := m.currentDay(); day != nil && len(day.Variants) > 0 {
+		parts = append(parts, m.renderVariants())
+	}
+	parts = append(parts, m.renderTabs(), renderDivider(m.width), body, m.renderStatus())
+	return lipgloss.JoinVertical(lipgloss.Left, parts...)
+}
+
+func (m Model) renderVariants() string {
+	day := m.currentDay()
+	if day == nil || len(day.Variants) == 0 {
+		return ""
+	}
+	idx := m.variantIndex()
+	title := day.Variants[idx].Title
+	if title == "" {
+		title = day.Variants[idx].Key
+	}
+	hint := fmt.Sprintf("%d/%d  [ ] change", idx+1, len(day.Variants))
+	line := keyStyle.Render("mass") + playerStyle.Render("  ‹ "+title+" ›  "+hint)
+	return lipgloss.NewStyle().MaxWidth(m.width).Render(line)
 }
 
 func (m Model) renderHeader() string {

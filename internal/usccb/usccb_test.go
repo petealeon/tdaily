@@ -131,6 +131,25 @@ func TestTabsReadingII(t *testing.T) {
 	}
 }
 
+func TestDayPlainVariants(t *testing.T) {
+	day := &Day{
+		Key:   "2026-12-25",
+		Title: "Christmas",
+		Variants: []*Variant{
+			{Key: "Vigil", Title: "Vigil Mass", Fetched: true, Sections: []Section{{
+				Label: "Reading 1", Citation: "Isa 62:1-5", Lines: []Line{{Text: "Vigil line."}},
+			}}},
+			{Key: "Day", Title: "Mass during the Day"},
+		},
+	}
+	got := day.Plain()
+	for _, want := range []string{"== Vigil Mass ==", "Vigil line.", "== Mass during the Day ==", "(not loaded)"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("plain text missing %q:\n%s", want, got)
+		}
+	}
+}
+
 func TestTabPlain(t *testing.T) {
 	tab := Tab{Label: "GOSPEL", Sections: []Section{{
 		Label:    "Gospel",
@@ -163,5 +182,132 @@ func TestDateKeyFromPubDate(t *testing.T) {
 	}
 	if got := dateKeyFromPubDate("garbage"); got != "" {
 		t.Errorf("got %q", got)
+	}
+}
+
+func TestPageURL(t *testing.T) {
+	if got := PageURL("2027-01-01"); got != "https://bible.usccb.org/bible/readings/010127.cfm" {
+		t.Errorf("PageURL = %q", got)
+	}
+	if got := PageURL("bad"); got != "" {
+		t.Errorf("PageURL(bad) = %q, want empty", got)
+	}
+}
+
+func TestParseDayVariants(t *testing.T) {
+	page := `<html><body>
+<div class="wr-block b-lectionary"><div class="innerblock">
+<h2>The Nativity of the Lord (Christmas)</h2>
+<p>Lectionary: 13, 14, 15, 16</p>
+</div></div>
+<div class="wr-block b-lectionary"><div class="innerblock">
+<p><a href="https://bible.usccb.org/bible/readings/122526-Vigil.cfm">Vigil Mass</a></p>
+<p><a href="/bible/readings/122526-Night.cfm">Mass during the Night</a></p>
+<p><a href="/bible/readings/122526-Dawn.cfm">Mass at Dawn</a></p>
+<p><a href="/bible/readings/122526-Day.cfm">Mass during the Day</a></p>
+</div></div>
+<div class="b-button-container"><p>footer</p></div>
+</body></html>`
+	day, err := ParseDay([]byte(page), "2026-12-25")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if day.Title != "The Nativity of the Lord (Christmas)" {
+		t.Errorf("title = %q", day.Title)
+	}
+	if len(day.Sections) != 0 {
+		t.Errorf("sections = %d, want 0", len(day.Sections))
+	}
+	if len(day.Variants) != 4 {
+		t.Fatalf("variants = %d, want 4", len(day.Variants))
+	}
+	want := []string{"Vigil Mass", "Mass during the Night", "Mass at Dawn", "Mass during the Day"}
+	for i, w := range want {
+		if day.Variants[i].Title != w {
+			t.Errorf("variant %d title = %q, want %q", i, day.Variants[i].Title, w)
+		}
+	}
+	if day.Variants[0].URL != "https://bible.usccb.org/bible/readings/122526-Vigil.cfm" {
+		t.Errorf("variant URL = %q", day.Variants[0].URL)
+	}
+	if day.Variants[3].Key != "Day" {
+		t.Errorf("variant key = %q", day.Variants[3].Key)
+	}
+}
+
+func TestParseDaySections(t *testing.T) {
+	page := `<html><body>
+<div class="wr-block b-lectionary"><div class="innerblock">
+<h2>The Nativity of the Lord (Christmas)<br>Mass during the Day</h2>
+<p>Lectionary: 16</p>
+</div></div>
+<div class="wr-block b-verse"><div class="innerblock">
+<header class="content-header"><h3 class="name">Reading I</h3>
+<p class="address"><a href="x">Isaiah 52:7-10</a></p></header>
+<p>How beautiful upon the mountains<br>are the feet of him.</p>
+<header class="content-header"><h3 class="name">Responsorial Psalm</h3>
+<p class="address"><a href="x">Psalm 98:1</a></p></header>
+<p>R. <strong>All the ends of the earth.</strong><br>Sing a new song.<br>R. <strong>All the ends of the earth.</strong></p>
+<header class="content-header"><h3 class="name">Gospel</h3>
+<p class="address"><a href="x">John 1:1-18</a></p></header>
+<p>In the beginning was the Word.</p>
+<p>OR:<br><br><a href="x">John 1:1-5, 9-14</a></p>
+<p>The true light was coming.</p>
+</div></div>
+<div class="b-button-container"><p>footer</p></div>
+</body></html>`
+	day, err := ParseDay([]byte(page), "2026-12-25")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if day.Title != "The Nativity of the Lord (Christmas)" || day.Subtitle != "Mass during the Day" {
+		t.Errorf("title = %q / %q", day.Title, day.Subtitle)
+	}
+	if len(day.Variants) != 0 {
+		t.Errorf("variants = %d, want 0", len(day.Variants))
+	}
+	if len(day.Sections) != 3 {
+		t.Fatalf("sections = %d, want 3", len(day.Sections))
+	}
+	first := day.Sections[0]
+	if first.Label != "Reading I" || first.Citation != "Isaiah 52:7-10" {
+		t.Errorf("first header = %q / %q", first.Label, first.Citation)
+	}
+	if len(first.Lines) != 2 || first.Lines[1].Text != "are the feet of him." {
+		t.Errorf("first lines = %+v", first.Lines)
+	}
+	psalm := day.Sections[1]
+	if len(psalm.Lines) != 3 {
+		t.Fatalf("psalm lines = %d, want 3", len(psalm.Lines))
+	}
+	if psalm.Lines[0].Text != "R. All the ends of the earth." || psalm.Lines[2].Text != psalm.Lines[0].Text {
+		t.Errorf("psalm lines = %+v", psalm.Lines)
+	}
+	gospel := day.Sections[2]
+	foundCitation := false
+	for _, line := range gospel.Lines {
+		if line.Text == "John 1:1-5, 9-14" {
+			foundCitation = true
+		}
+	}
+	if !foundCitation {
+		t.Errorf("Gospel alternate citation missing: %+v", gospel.Lines)
+	}
+	tabs := usccbTabs(day)
+	if len(tabs) != 3 {
+		t.Errorf("tabs = %d, want 3", len(tabs))
+	}
+}
+
+func usccbTabs(day *Day) []Tab {
+	return TabsFromSections(day.Sections)
+}
+
+func TestParseDayRejectsEmptyPage(t *testing.T) {
+	if _, err := ParseDay([]byte("<html><body><p>Checking connection...</p></body></html>"), "2027-01-01"); err == nil {
+		t.Error("expected an error for a page with no readings")
+	}
+	if _, err := ParseDay([]byte(`<div class="wr-block b-lectionary"><h2>Daily Readings</h2></div>`), "2027-01-01"); err == nil {
+		t.Error("expected an error for a page without sections or variants")
 	}
 }

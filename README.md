@@ -2,12 +2,13 @@
 
 A small, fast terminal reader for Catholic Daily Mass readings.
 
-`tdaily` uses two official USCCB feeds at runtime:
+`tdaily` uses official USCCB sources at runtime:
 
 - **Text:** the [USCCB Daily Readings RSS](https://bible.usccb.org/readings.rss), which carries the NAB-RE text for a rolling window of roughly the last eight to ten days, including today.
-- **Audio:** the [USCCB Daily Mass Reading podcast](https://feeds.soundcloud.com/users/soundcloud:users:838970026/sounds.rss), matched to dates by episode title.
+- **Future text:** the USCCB daily readings page for the date, loaded on demand and cached. The site's connection check is a small proof-of-work step; `tdaily` solves it automatically before it loads a page.
+- **Audio:** the [USCCB Daily Mass Reading podcast](https://feeds.soundcloud.com/users/soundcloud:users:838970026/sounds.rss), matched to dates by episode title. The podcast publishes well ahead of the RSS feed.
 
-Only dates present in the text feed are available. There is deliberately no future-date scraping, embedded Bible corpus, lectionary generator, or fallback translation.
+Future dates are shown when the podcast has an episode for them. Days with more than one Mass, such as Christmas, list each Mass and you can select any of them. There is no embedded Bible corpus, lectionary generator, or fallback translation.
 
 ## Install
 
@@ -37,6 +38,7 @@ go install github.com/petealeon/tdaily/cmd/tdaily@latest
 | `k` / `↑` | Previous date |
 | `g` / `G` | First / last date |
 | `t` | Today, or the newest available date when today is not in the feed |
+| `[` / `]` | Previous / next Mass when a day has more than one |
 | `Tab` / `Shift+Tab` | Next / previous reading |
 | `PgUp` / `PgDn` | Scroll the reading |
 | `space` | Play, pause, or replay the podcast |
@@ -46,9 +48,11 @@ go install github.com/petealeon/tdaily/cmd/tdaily@latest
 | `?` | Open the scrollable key guide |
 | `q` / `Ctrl+C` | Quit |
 
-The date rail on the left shows every date in the current feed, formatted
-`DD-MM`. The podcast player sits above the readings with a live progress bar
-and play/pause state. The tab strip selects Reading I, the Psalm, Reading II
+The date rail on the left shows every date in the current feed plus future
+dates that have a podcast episode, formatted `DD-MM`. The podcast player sits
+above the readings with a live progress bar and play/pause state. On a day
+with several Masses, a mass selector appears above the reading tabs; use `[`
+and `]` to choose one. The tab strip selects Reading I, the Psalm, Reading II
 when present, and the Gospel. Use `PgUp` / `PgDn` to move through a long
 reading; `j` / `k` are reserved for moving between dates.
 
@@ -81,15 +85,22 @@ tdaily --print 2026-12-03
 tdaily --json  2026-12-03
 ```
 
+A future date works in the TUI and CLI. If its text is not cached, `tdaily`
+fetches the USCCB page for that date.
+
 ## Cache and offline use
 
 Parsed feeds are cached as JSON in `os.UserCacheDir()/tdaily/` (normally
-`~/.cache/tdaily/`). Set `TDAILY_CACHE_DIR` to override the location.
+`~/.cache/tdaily/`). Each fetched future day has its own `day-YYYY-MM-DD.json`
+cache file, including any Mass variants, so an RSS refresh never removes it.
+Set `TDAILY_CACHE_DIR` to override the location.
 
 The app starts from cache without touching the network. A missing cache is
 fetched once; after that, feeds are refreshed only when you press `r`. The
 status line suggests a refresh when the cache is older than 30 minutes, but
-stale cache is still served, so the app remains usable offline.
+stale cache is still served, so the app remains usable offline. If a refresh
+fails because the internet is unavailable, the status line says so and keeps
+showing the cached readings.
 
 ## Development
 

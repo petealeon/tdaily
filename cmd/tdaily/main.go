@@ -3,6 +3,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -51,8 +52,18 @@ func run(args []string) int {
 		}
 		readings, _, err := data.Load()
 		if readings == nil {
-			fmt.Fprintln(os.Stderr, "tdaily: no readings available:", shortError(err))
+			fmt.Fprintln(os.Stderr, "tdaily: no readings available:", describeError(err))
 			return 1
+		}
+		if err := data.EnsureDay(readings, date); err != nil {
+			if readings.Days[date] == nil || !readings.Days[date].Ready() {
+				fmt.Fprintln(os.Stderr, "tdaily:", describeError(err))
+				return 1
+			}
+			fmt.Fprintln(os.Stderr, "tdaily: warning:", describeError(err))
+		}
+		if err := data.EnsureVariants(readings, date); err != nil {
+			fmt.Fprintln(os.Stderr, "tdaily: some Mass readings could not be loaded:", describeError(err))
 		}
 		day, err := selectDay(readings, date)
 		if err != nil {
@@ -84,20 +95,18 @@ func run(args []string) int {
 
 	readings, episodes, err := data.Load()
 	if readings == nil {
-		fmt.Fprintln(os.Stderr, "tdaily: no readings available:", shortError(err))
+		fmt.Fprintln(os.Stderr, "tdaily: no readings available:", describeError(err))
 		return 1
 	}
 	if date != "" {
-		if _, err := selectDay(readings, date); err != nil {
-			fmt.Fprintln(os.Stderr, "tdaily:", err)
+		if err := data.EnsureDay(readings, date); err != nil && readings.Days[date] == nil {
+			fmt.Fprintln(os.Stderr, "tdaily:", describeError(err))
 			return 1
 		}
 	}
 
 	model := tui.New(readings, episodes, date)
-	if err != nil {
-		model.SetStatus("offline: " + shortError(err))
-	}
+	model.SetError(err)
 	program := tea.NewProgram(model, tea.WithAltScreen())
 	if _, err := program.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "tdaily:", err)
@@ -154,7 +163,10 @@ func writeJSON(day *usccb.Day) error {
 	return encoder.Encode(day)
 }
 
-func shortError(err error) string {
+func describeError(err error) string {
+	if errors.Is(err, data.ErrOffline) {
+		return "internet unavailable; connect and try again"
+	}
 	if err == nil {
 		return "unknown error"
 	}

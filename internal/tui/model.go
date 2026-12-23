@@ -19,6 +19,8 @@ import (
 const (
 	railWidth    = 8
 	chromeHeight = 5 // header, tabs, divider, transport, status
+
+	offlineStatus = "offline — internet unavailable; showing cached readings · r to retry"
 )
 
 type tickMsg time.Time
@@ -33,21 +35,35 @@ type refreshedMsg struct {
 	err      error
 }
 
+// dayLoadedMsg carries the result of loading one day or one Mass variant.
+// variant is -1 for a whole day fetch, or the variant index for a Mass page.
+type dayLoadedMsg struct {
+	key     string
+	variant int
+	day     *usccb.Day
+	err     error
+}
+
 // Model is the whole TUI: date rail, reading tabs, viewport, transport, help.
 type Model struct {
 	readings *usccb.Feed
 	episodes *podcast.Feed
 	audio    *audio.Controller
 
-	vp      viewport.Model
-	dateIdx int
-	tabIdx  int
+	vp         viewport.Model
+	dateIdx    int
+	tabIdx     int
+	variantIdx int
 
 	width      int
 	height     int
 	help       bool
 	helpScroll int
 	status     string
+
+	loadingKey     string
+	loadingVariant int
+	pending        tea.Cmd
 
 	audioStatus audio.Status
 	audioKey    string
@@ -68,21 +84,33 @@ func New(readings *usccb.Feed, episodes *podcast.Feed, date string) Model {
 		return m
 	}
 	m.dateIdx = initialDateIndex(readings, date)
+	m.variantIdx = defaultVariant(m.currentDay())
 	if data.Stale(readings, episodes) {
 		m.status = "cache is stale; press r to refresh"
 	}
+	m.pending = m.requestLoad()
 	m.syncViewport()
 	return m
 }
 
-// SetStatus replaces the status line, used for an initial offline warning.
-func (m *Model) SetStatus(s string) {
-	m.status = s
+// SetError replaces the status line with a user-facing load failure. When the
+// network is unreachable it explains that cached readings are still being used.
+func (m *Model) SetError(err error) {
+	switch {
+	case err == nil:
+	case errors.Is(err, data.ErrOffline):
+		m.status = offlineStatus
+	default:
+		m.status = "offline: " + shortError(err)
+	}
 }
 
-// Init starts the quiet audio poll used by the transport line.
+// Init starts the quiet audio poll and loads the opening day if it is missing.
 func (m Model) Init() tea.Cmd {
-	return tickCmd()
+	if m.pending == nil {
+		return tickCmd()
+	}
+	return tea.Batch(tickCmd(), m.pending)
 }
 
 // Update handles window size, feed refresh, audio status, keys, and scrolling.
@@ -101,6 +129,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.audioStatus = msg.status
 		return m, nil
 
+	case dayLoadedMsg:
+		m.handleDayLoaded(msg)
+		if msg.err != nil {
+			return m, nil
+		}
+		return m, m.requestLoad()
+
 	case refreshedMsg:
 		key := m.selectedKey()
 		if msg.readings != nil {
@@ -110,13 +145,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.episodes = msg.episodes
 		}
 		m.restoreKey(key)
-		if msg.err != nil {
-			m.status = "refresh: " + shortError(msg.err)
-		} else {
+		switch {
+		case msg.err == nil:
 			m.status = "feeds refreshed"
+		case errors.Is(msg.err, data.ErrOffline):
+			m.status = offlineStatus
+		default:
+			m.status = "refresh: " + shortError(msg.err)
 		}
 		m.syncViewport()
-		return m, nil
+		return m, m.requestLoad()
 
 	case tea.KeyMsg:
 		if handled, cmd := m.applyKey(msg); handled {
@@ -174,10 +212,10 @@ func (m *Model) applyKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 	switch msg.Type {
 	case tea.KeyUp:
 		m.moveDate(-1)
-		return true, nil
+		return true, m.requestLoad()
 	case tea.KeyDown:
 		m.moveDate(1)
-		return true, nil
+		return true, m.requestLoad()
 	case tea.KeyLeft:
 		return true, m.seek(-10)
 	case tea.KeyRight:
@@ -196,18 +234,29 @@ func (m *Model) applyKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 	switch msg.String() {
 	case "j":
 		m.moveDate(1)
+		return true, m.requestLoad()
 	case "k":
 		m.moveDate(-1)
+		return true, m.requestLoad()
 	case "g":
 		if m.readings != nil {
 			m.selectDate(0)
 		}
+		return true, m.requestLoad()
 	case "G":
 		if m.readings != nil {
 			m.selectDate(len(m.readings.Order) - 1)
 		}
+		return true, m.requestLoad()
 	case "t":
 		m.goToday()
+		return true, m.requestLoad()
+	case "[":
+		m.moveVariant(-1)
+		return true, m.requestLoad()
+	case "]":
+		m.moveVariant(1)
+		return true, m.requestLoad()
 	case " ":
 		if err := m.toggleAudio(); err != nil {
 			m.status = shortError(err)
@@ -313,6 +362,18 @@ func (m *Model) selectDate(index int) {
 	}
 	m.dateIdx = index
 	m.tabIdx = 0
+	m.variantIdx = defaultVariant(m.currentDay())
+	m.syncViewport()
+}
+
+func (m *Model) moveVariant(delta int) {
+	day := m.currentDay()
+	if day == nil || len(day.Variants) == 0 {
+		return
+	}
+	n := len(day.Variants)
+	m.variantIdx = (m.variantIndex() + delta + n) % n
+	m.tabIdx = 0
 	m.syncViewport()
 }
 
@@ -335,9 +396,21 @@ func (m *Model) goToday() {
 		m.status = "no readings in the feed"
 		return
 	}
-	latest := len(m.readings.Order) - 1
+	latest := 0
+	for i, key := range m.readings.Order {
+		if key <= today {
+			latest = i
+		}
+	}
 	m.selectDate(latest)
 	m.status = "today (" + displayDate(today) + ") is not in the feed; showing " + displayDate(m.readings.Order[latest])
+}
+
+func (m Model) chromeHeight() int {
+	if day := m.currentDay(); day != nil && len(day.Variants) > 0 {
+		return chromeHeight + 1
+	}
+	return chromeHeight
 }
 
 func (m *Model) layout() {
@@ -345,7 +418,7 @@ func (m *Model) layout() {
 	if width < 10 {
 		width = 10
 	}
-	height := m.height - chromeHeight
+	height := m.height - m.chromeHeight()
 	if height < 1 {
 		height = 1
 	}
@@ -358,6 +431,16 @@ func (m *Model) syncViewport() {
 	m.clampSelection()
 	if m.readings == nil || len(m.readings.Order) == 0 {
 		m.vp.SetContent(mutedStyle.Render("No readings in the feed."))
+		return
+	}
+	if !m.activeDayReady() {
+		key := m.selectedKey()
+		if m.loadingKey == key && m.loadingVariant == m.loadVariantIndex() {
+			m.vp.SetContent(mutedStyle.Render("Loading readings for " + displayDate(key) + "…"))
+		} else {
+			m.vp.SetContent(mutedStyle.Render("Readings for " + displayDate(key) + " are not loaded. Check the connection, then select this date again."))
+		}
+		m.vp.GotoTop()
 		return
 	}
 	tabs := m.currentTabs()
@@ -373,6 +456,7 @@ func (m *Model) clampSelection() {
 	if m.readings == nil || len(m.readings.Order) == 0 {
 		m.dateIdx = 0
 		m.tabIdx = 0
+		m.variantIdx = 0
 		return
 	}
 	if m.dateIdx < 0 {
@@ -380,6 +464,15 @@ func (m *Model) clampSelection() {
 	}
 	if m.dateIdx >= len(m.readings.Order) {
 		m.dateIdx = len(m.readings.Order) - 1
+	}
+	if day := m.currentDay(); day != nil && len(day.Variants) > 0 {
+		if m.variantIdx < 0 {
+			m.variantIdx = 0
+		} else if m.variantIdx >= len(day.Variants) {
+			m.variantIdx = len(day.Variants) - 1
+		}
+	} else {
+		m.variantIdx = 0
 	}
 	tabs := m.currentTabs()
 	if len(tabs) == 0 {
@@ -397,6 +490,106 @@ func (m *Model) restoreKey(key string) {
 		m.dateIdx = index
 	}
 	m.clampSelection()
+}
+
+// requestLoad starts a background fetch when the selected date or Mass variant
+// has no readings yet. It returns nil when nothing needs loading.
+func (m *Model) requestLoad() tea.Cmd {
+	day := m.currentDay()
+	key := m.selectedKey()
+	if day == nil || key == "" || m.activeDayReady() {
+		return nil
+	}
+	variant := m.loadVariantIndex()
+	if m.loadingKey == key && m.loadingVariant == variant {
+		return nil
+	}
+	m.loadingKey = key
+	m.loadingVariant = variant
+	m.status = "loading " + displayDate(key) + "…"
+	m.syncViewport()
+	if len(day.Variants) > 0 {
+		return loadVariantCmd(key, variant, day.Variants[variant].URL)
+	}
+	return loadDayCmd(key)
+}
+
+func (m *Model) handleDayLoaded(msg dayLoadedMsg) {
+	if msg.day != nil && m.readings != nil {
+		if msg.variant < 0 {
+			m.readings.Days[msg.key] = msg.day
+		} else if day := m.readings.Days[msg.key]; day != nil && msg.variant < len(day.Variants) {
+			days := m.readings.Days
+			days[msg.key].Variants[msg.variant].Sections = msg.day.Sections
+			days[msg.key].Variants[msg.variant].Fetched = true
+			if err := data.SaveDay(msg.key, days[msg.key]); err != nil {
+				m.status = "cache: " + shortError(err)
+			}
+		}
+	}
+	if m.loadingKey == msg.key && m.loadingVariant == msg.variant {
+		m.loadingKey = ""
+		m.loadingVariant = -2
+	}
+	switch {
+	case msg.err == nil:
+		if m.status == "loading "+displayDate(msg.key)+"…" {
+			m.status = ""
+		}
+	case errors.Is(msg.err, data.ErrOffline):
+		m.status = offlineStatus
+	default:
+		m.status = "load: " + shortError(msg.err)
+	}
+	if m.selectedKey() == msg.key {
+		if msg.variant < 0 {
+			m.variantIdx = defaultVariant(m.currentDay())
+			m.tabIdx = 0
+		}
+		m.syncViewport()
+	}
+}
+
+func (m Model) activeDayReady() bool {
+	day := m.currentDay()
+	if day == nil {
+		return false
+	}
+	if len(day.Variants) > 0 {
+		variant := m.variantIndex()
+		return variant < len(day.Variants) && day.Variants[variant].Fetched
+	}
+	return len(day.Sections) > 0
+}
+
+func (m Model) loadVariantIndex() int {
+	if day := m.currentDay(); day != nil && len(day.Variants) > 0 {
+		return m.variantIndex()
+	}
+	return -1
+}
+
+func (m Model) variantIndex() int {
+	day := m.currentDay()
+	if day == nil || len(day.Variants) == 0 {
+		return 0
+	}
+	if m.variantIdx < 0 || m.variantIdx >= len(day.Variants) {
+		return 0
+	}
+	return m.variantIdx
+}
+
+func defaultVariant(day *usccb.Day) int {
+	if day == nil || len(day.Variants) == 0 {
+		return 0
+	}
+	for i, variant := range day.Variants {
+		if strings.EqualFold(variant.Key, "Day") {
+			return i
+		}
+	}
+	return 0
 }
 
 func (m Model) selectedKey() string {
@@ -419,6 +612,13 @@ func (m Model) currentTabs() []usccb.Tab {
 	if day == nil {
 		return nil
 	}
+	if len(day.Variants) > 0 {
+		variant := m.variantIndex()
+		if variant >= len(day.Variants) || !day.Variants[variant].Fetched {
+			return nil
+		}
+		return usccb.TabsFromSections(day.Variants[variant].Sections)
+	}
 	return day.Tabs()
 }
 
@@ -433,8 +633,18 @@ func initialDateIndex(feed *usccb.Feed, date string) int {
 	if index := indexForKey(feed, date); index >= 0 {
 		return index
 	}
-	if index := indexForKey(feed, time.Now().Format("2006-01-02")); index >= 0 {
+	today := time.Now().Format("2006-01-02")
+	if index := indexForKey(feed, today); index >= 0 {
 		return index
+	}
+	latest := -1
+	for i, key := range feed.Order {
+		if key <= today {
+			latest = i
+		}
+	}
+	if latest >= 0 {
+		return latest
 	}
 	return len(feed.Order) - 1
 }
@@ -467,6 +677,20 @@ func refreshCmd() tea.Cmd {
 	return func() tea.Msg {
 		readings, episodes, err := data.Refresh()
 		return refreshedMsg{readings: readings, episodes: episodes, err: err}
+	}
+}
+
+func loadDayCmd(key string) tea.Cmd {
+	return func() tea.Msg {
+		day, err := data.LoadDay(key)
+		return dayLoadedMsg{key: key, variant: -1, day: day, err: err}
+	}
+}
+
+func loadVariantCmd(key string, index int, url string) tea.Cmd {
+	return func() tea.Msg {
+		day, err := data.FetchVariant(url, key)
+		return dayLoadedMsg{key: key, variant: index, day: day, err: err}
 	}
 }
 
